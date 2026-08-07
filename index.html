@@ -128,6 +128,7 @@ audio.rec{width:100%;margin-top:8px}
 #salaControles{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
 #salaControles .mini{flex:1;min-width:100px}
 #salaControles .ativo{background:var(--call);color:#fff;border-color:var(--call)!important}
+.ov .acoes .ativo{background:var(--call);color:#fff;border-color:var(--call)!important}
 .topico{display:flex;align-items:flex-start;gap:8px;padding:9px 4px;border-bottom:1px solid var(--line);font-size:14px}
 .topico:last-child{border-bottom:none}
 .topico .quem{color:var(--muted);font-size:11px;font-family:var(--mono)}
@@ -387,14 +388,28 @@ audio.rec{width:100%;margin-top:8px}
 <!-- PONTE (chamadas entre navegador e o app Flutter) -->
 <div class="ov" id="ovPonte">
  <div class="sheet">
+  <div id="pontVideoArea" class="hide" style="position:relative;margin:-28px -22px 16px;border-radius:14px 14px 0 0;overflow:hidden;background:#0B1513;aspect-ratio:4/3">
+    <video id="pontVideoRemoto" autoplay playsinline style="width:100%;height:100%;object-fit:cover;display:block"></video>
+    <video id="pontVideoLocal" autoplay playsinline muted style="position:absolute;right:10px;bottom:10px;width:94px;aspect-ratio:3/4;object-fit:cover;border-radius:8px;border:2px solid rgba(255,255,255,.85);background:#000"></video>
+  </div>
   <div class="avatar ring" id="pontAvatar"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg></div>
   <div class="t1">Chamada via app (Flutter)</div>
   <div class="t2" id="pontT2">---</div>
   <div class="t3" id="pontT3">Conectando…</div>
   <div id="pontTimer" class="hide" style="font-size:16px;color:var(--call);margin-bottom:16px;font-family:var(--mono);font-weight:600">00:00</div>
+  <button class="bg hide" id="pontBtnDesbloquear" onclick="pontDesbloquearAudio()" style="width:100%;margin-bottom:14px;padding:12px;border-radius:8px;border:none;color:#fff;font-weight:700;font-size:15px;cursor:pointer">🔊 Toque aqui para ouvir</button>
   <div class="acoes">
     <button class="bgr" id="pontBtnMute" onclick="pontMudo()"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v4"/></svg>Mudo</button>
+    <button class="bgr" id="pontBtnCam" onclick="pontToggleCamera()"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 8-6 4 6 4V8z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>Câmera</button>
+    <button class="bgr" onclick="pontToggleChat()"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg>Chat</button>
     <button class="br" onclick="pontEncerrar()">Encerrar</button>
+  </div>
+  <div id="pontChatArea" class="hide" style="margin-top:14px;text-align:left">
+    <div id="pontChatMsgs" style="max-height:180px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px 0"></div>
+    <div class="row">
+      <input id="pontChatTxt" placeholder="Mensagem…" onkeydown="if(event.key==='Enter')pontEnviarChat()">
+      <button class="mini bp" style="flex:0 0 80px" onclick="pontEnviarChat()">Enviar</button>
+    </div>
   </div>
  </div>
 </div>
@@ -452,13 +467,25 @@ let ICE={iceServers:[
    de ramais (PeerJS), sem mexer em nada dele. É por isso que existe
    um botão extra "📱" ao lado do "Ligar" na lista de ramais.
    ============================================================ */
-let pontPC = null, pontMicStream = null, pontOutro = null, pontTimerInt = null, pontSeg = 0;
+let pontPC = null, pontMicStream = null, pontCamStream = null, pontOutro = null, pontTimerInt = null, pontSeg = 0;
+let pontDataChannel = null, pontVideoLigado = false;
+
+function pontDesbloquearAudio() {
+  const audioEl = document.getElementById('pontRemoteAudio');
+  const videoEl = document.getElementById('pontVideoRemoto');
+  const btn = document.getElementById('pontBtnDesbloquear');
+  Promise.all([
+    audioEl.play().catch(() => {}),
+    videoEl.play().catch(() => {}),
+  ]).then(() => btn.classList.add('hide'));
+}
 
 function pontMostrarOverlay(destino, titulo) {
   document.getElementById('pontT2').innerText = destino;
   document.getElementById('pontT3').innerText = titulo;
   document.getElementById('pontAvatar').classList.add('ring');
   document.getElementById('pontTimer').classList.add('hide');
+  document.getElementById('pontBtnDesbloquear').classList.add('hide');
   document.getElementById('ovPonte').classList.add('show');
 }
 function pontConectadoUI() {
@@ -475,64 +502,140 @@ function pontConectadoUI() {
 function pontFecharOverlay() {
   document.getElementById('ovPonte').classList.remove('show');
   document.getElementById('pontBtnMute').classList.remove('ativo');
+  document.getElementById('pontBtnDesbloquear').classList.add('hide');
   document.getElementById('pontTimer').innerText = '00:00';
   clearInterval(pontTimerInt); pontTimerInt = null;
 }
 
-async function pontPrepararConexao(aoReceberAudio) {
+async function pontPrepararConexao(aoReceberAudio, comVideo) {
   pontPC = new RTCPeerConnection(ICE);
   pontMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   pontMicStream.getTracks().forEach(t => pontPC.addTrack(t, pontMicStream));
+
+  if (comVideo) {
+    try {
+      pontCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      pontCamStream.getTracks().forEach(t => pontPC.addTrack(t, pontCamStream));
+      pontVideoLigado = true;
+      const vl = document.getElementById('pontVideoLocal');
+      vl.srcObject = pontCamStream; vl.play().catch(() => {});
+      document.getElementById('pontVideoArea').classList.remove('hide');
+      document.getElementById('pontAvatar').classList.add('hide');
+      document.getElementById('pontBtnCam').classList.add('ativo');
+    } catch (e) {
+      toast('Câmera indisponível — seguindo só com áudio.');
+    }
+  }
+
   pontPC.ontrack = (ev) => {
-    const audioEl = document.getElementById('pontRemoteAudio');
-    audioEl.srcObject = ev.streams[0];
-    audioEl.play().catch(() => {});
+    toast('Recebendo ' + ev.track.kind + ' do app…');
+    if (ev.track.kind === 'video') {
+      const vr = document.getElementById('pontVideoRemoto');
+      vr.srcObject = ev.streams[0];
+      vr.play().then(() => {
+        document.getElementById('pontBtnDesbloquear').classList.add('hide');
+      }).catch(() => {
+        document.getElementById('pontBtnDesbloquear').classList.remove('hide');
+      });
+      document.getElementById('pontVideoArea').classList.remove('hide');
+      document.getElementById('pontAvatar').classList.add('hide');
+    } else {
+      const audioEl = document.getElementById('pontRemoteAudio');
+      audioEl.srcObject = ev.streams[0];
+      audioEl.play().then(() => {
+        document.getElementById('pontBtnDesbloquear').classList.add('hide');
+      }).catch(() => {
+        document.getElementById('pontBtnDesbloquear').classList.remove('hide');
+      });
+    }
     aoReceberAudio();
+  };
+
+  pontPC.oniceconnectionstatechange = () => {
+    console.log('[ponte] ICE state:', pontPC.iceConnectionState);
+    if (pontPC.iceConnectionState === 'failed') toast('Falha na conexão ICE — provavelmente TURN bloqueado.');
+    if (pontPC.iceConnectionState === 'disconnected') toast('Conexão perdida com o app.');
+  };
+
+  pontPC.ondatachannel = (ev) => {
+    toast('Canal de chat conectado com o app.');
+    pontDataChannel = ev.channel;
+    pontDataChannel.onmessage = (msg) => pontExibirMsg('eles', msg.data);
+    pontDataChannel.onopen = () => toast('Chat pronto.');
+    pontDataChannel.onerror = (e) => console.error('[ponte] erro no datachannel:', e);
   };
 }
 
 /* Ligar do navegador PARA um ramal que esteja no app Flutter */
-async function pontLigar(destino) {
-  if (pontPC) return toast('Já existe uma chamada da ponte em andamento.');
+async function pontLigar(destino, comVideo) {
+  // Auto-recuperação: se ficou uma chamada "presa" de uma tentativa
+  // anterior que falhou no meio do caminho, limpa antes de tentar de novo,
+  // em vez de recusar silenciosamente.
+  if (pontPC) {
+    toast('Limpando chamada anterior travada e tentando de novo…');
+    try { pontEncerrar(); } catch (e) {}
+    await new Promise(r => setTimeout(r, 300));
+  }
   destino = String(destino).trim();
+  if (!usuario) { toast('Faça login antes de ligar.'); return; }
+  if (destino === usuario.ramal) { toast('Você não pode ligar para si mesmo.'); return; }
+
   try {
-    await pontPrepararConexao(pontConectadoUI);
-  } catch (e) { return alert('Permita o acesso ao microfone!'); }
+    toast('Iniciando chamada via app para o ramal ' + destino + '…');
+    await pontPrepararConexao(pontConectadoUI, !!comVideo);
 
-  pontOutro = destino;
-  pontMostrarOverlay(destino, 'Chamando…');
+    pontDataChannel = pontPC.createDataChannel('chat');
+    pontDataChannel.onmessage = (msg) => pontExibirMsg('eles', msg.data);
+    pontDataChannel.onopen = () => toast('Chat pronto.');
+    pontDataChannel.onerror = (e) => console.error('[ponte] erro no datachannel:', e);
 
-  const candidatosPendentes = [];
-  pontPC.onicecandidate = (ev) => {
-    if (ev.candidate) {
-      db.ref('sinalizacao/' + destino + '/' + usuario.ramal + '/candidatosOrigem').push({
-        candidate: ev.candidate.candidate,
-        sdpMid: ev.candidate.sdpMid,
-        sdpMLineIndex: ev.candidate.sdpMLineIndex
-      });
-    }
-  };
+    pontOutro = destino;
+    pontMostrarOverlay(destino, 'Chamando…');
 
-  const oferta = await pontPC.createOffer();
-  await pontPC.setLocalDescription(oferta);
+    pontPC.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        db.ref('sinalizacao/' + destino + '/' + usuario.ramal + '/candidatosOrigem').push({
+          candidate: ev.candidate.candidate,
+          sdpMid: ev.candidate.sdpMid,
+          sdpMLineIndex: ev.candidate.sdpMLineIndex
+        });
+      }
+    };
 
-  await db.ref('sinalizacao/' + destino + '/' + usuario.ramal).set({
-    oferta: { sdp: oferta.sdp, type: oferta.type },
-    ts: Date.now()
-  });
+    const oferta = await pontPC.createOffer();
+    await pontPC.setLocalDescription(oferta);
 
-  db.ref('sinalizacao/' + destino + '/' + usuario.ramal).on('value', async (snap) => {
-    const dados = snap.val();
-    if (!dados || !pontPC) return;
-    if (dados.resposta && pontPC.signalingState !== 'stable') {
-      await pontPC.setRemoteDescription(new RTCSessionDescription(dados.resposta));
-    }
-    if (dados.candidatosDestino) {
-      Object.values(dados.candidatosDestino).forEach(async (c) => {
-        try { await pontPC.addCandidate(new RTCIceCandidate(c)); } catch (e) {}
-      });
-    }
-  });
+    await db.ref('sinalizacao/' + destino + '/' + usuario.ramal).set({
+      oferta: { sdp: oferta.sdp, type: oferta.type },
+      video: !!comVideo,
+      ts: Date.now()
+    });
+    toast('Oferta enviada para o ramal ' + destino + '. Aguardando resposta…');
+
+    let jaRespondeu = false;
+    db.ref('sinalizacao/' + destino + '/' + usuario.ramal).on('value', async (snap) => {
+      try {
+        const dados = snap.val();
+        if (!dados || !pontPC) return;
+        if (dados.resposta && pontPC.signalingState !== 'stable') {
+          if (!jaRespondeu) { toast('Resposta recebida — conectando…'); jaRespondeu = true; }
+          await pontPC.setRemoteDescription(new RTCSessionDescription(dados.resposta));
+        }
+        if (dados.candidatosDestino) {
+          Object.values(dados.candidatosDestino).forEach(async (c) => {
+            try { await pontPC.addCandidate(new RTCIceCandidate(c)); } catch (e) {}
+          });
+        }
+      } catch (e) {
+        console.error('[ponte] erro processando resposta:', e);
+        toast('Erro na chamada: ' + (e.message || e));
+      }
+    });
+  } catch (e) {
+    console.error('[ponte] erro ao ligar via app:', e);
+    toast('Não foi possível ligar via app: ' + (e.message || e.name || e));
+    try { pontEncerrar(); } catch (e2) {}
+  }
 }
 
 /* Escuta chamadas chegando do app Flutter (registrado após login) */
@@ -541,46 +644,60 @@ async function pontEscutarChamadas() {
   const meuNo = db.ref('sinalizacao/' + usuario.ramal);
   await meuNo.remove(); // limpa sinalização velha ANTES de escutar, para não perder uma chamada nova que chegue durante a limpeza
   meuNo.on('child_added', async (snap) => {
-    if (pontPC) { snap.ref.remove(); return; } // já em outra chamada da ponte
     const origem = snap.key;
     const dados = snap.val();
     if (!dados || !dados.oferta) return;
 
-    try { await pontPrepararConexao(pontConectadoUI); }
-    catch (e) { toast('Chamada do app recebida, mas o microfone foi negado.'); return; }
+    if (pontPC) {
+      // Uma chamada anterior pode ter ficado "presa" sem limpar direito.
+      // Em vez de descartar a chamada nova em silêncio, avisa e libera.
+      toast('Havia uma chamada travada — limpando para atender esta nova.');
+      try { pontEncerrar(); } catch (e) {}
+      await new Promise(r => setTimeout(r, 300));
+    }
 
-    pontOutro = origem;
-    pontMostrarOverlay(origem, 'Chamada do app…');
-    notificar && notificar('Chamada do app', 'Ramal ' + origem);
+    toast('Chamada do app detectada (ramal ' + origem + ', vídeo: ' + (dados.video === true) + ')');
 
-    pontPC.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        db.ref('sinalizacao/' + usuario.ramal + '/' + origem + '/candidatosDestino').push({
-          candidate: ev.candidate.candidate,
-          sdpMid: ev.candidate.sdpMid,
-          sdpMLineIndex: ev.candidate.sdpMLineIndex
+    try {
+      await pontPrepararConexao(pontConectadoUI, dados.video === true);
+
+      pontOutro = origem;
+      pontMostrarOverlay(origem, 'Chamada do app…');
+      notificar && notificar('Chamada do app', 'Ramal ' + origem);
+
+      pontPC.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          db.ref('sinalizacao/' + usuario.ramal + '/' + origem + '/candidatosDestino').push({
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex
+          });
+        }
+      };
+
+      await pontPC.setRemoteDescription(new RTCSessionDescription(dados.oferta));
+      if (dados.candidatosOrigem) {
+        Object.values(dados.candidatosOrigem).forEach(async (c) => {
+          try { await pontPC.addCandidate(new RTCIceCandidate(c)); } catch (e) {}
         });
       }
-    };
-
-    await pontPC.setRemoteDescription(new RTCSessionDescription(dados.oferta));
-    if (dados.candidatosOrigem) {
-      Object.values(dados.candidatosOrigem).forEach(async (c) => {
-        try { await pontPC.addCandidate(new RTCIceCandidate(c)); } catch (e) {}
+      // O app Flutter continua enviando candidatos ICE por mais alguns instantes
+      // DEPOIS do primeiro snapshot (processo chamado "trickle ICE") — sem este
+      // listener extra, esses candidatos chegavam tarde demais e eram ignorados,
+      // o que podia impedir a chamada de conectar mesmo "tocando".
+      snap.ref.child('candidatosOrigem').on('child_added', async (c) => {
+        if (!pontPC) return;
+        try { await pontPC.addCandidate(new RTCIceCandidate(c.val())); } catch (e) {}
       });
-    }
-    // O app Flutter continua enviando candidatos ICE por mais alguns instantes
-    // DEPOIS do primeiro snapshot (processo chamado "trickle ICE") — sem este
-    // listener extra, esses candidatos chegavam tarde demais e eram ignorados,
-    // o que podia impedir a chamada de conectar mesmo "tocando".
-    snap.ref.child('candidatosOrigem').on('child_added', async (c) => {
-      if (!pontPC) return;
-      try { await pontPC.addCandidate(new RTCIceCandidate(c.val())); } catch (e) {}
-    });
 
-    const resposta = await pontPC.createAnswer();
-    await pontPC.setLocalDescription(resposta);
-    await snap.ref.child('resposta').set({ sdp: resposta.sdp, type: resposta.type });
+      const resposta = await pontPC.createAnswer();
+      await pontPC.setLocalDescription(resposta);
+      await snap.ref.child('resposta').set({ sdp: resposta.sdp, type: resposta.type });
+    } catch (e) {
+      console.error('[ponte] erro ao atender chamada do app:', e);
+      toast('Erro ao atender chamada do app: ' + (e.message || e.name || e));
+      try { pontEncerrar(); } catch (e2) {}
+    }
   });
 }
 
@@ -591,9 +708,69 @@ function pontMudo() {
   document.getElementById('pontBtnMute').classList.toggle('ativo', !t.enabled);
 }
 
+async function pontToggleCamera() {
+  if (!pontPC) return;
+  if (pontVideoLigado) {
+    if (pontCamStream) pontCamStream.getTracks().forEach(t => t.enabled = false);
+    pontVideoLigado = false;
+    document.getElementById('pontBtnCam').classList.remove('ativo');
+    return;
+  }
+  try {
+    if (!pontCamStream) {
+      pontCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+      pontCamStream.getTracks().forEach(t => pontPC.addTrack(t, pontCamStream));
+      const vl = document.getElementById('pontVideoLocal');
+      vl.srcObject = pontCamStream; vl.play().catch(() => {});
+    } else {
+      pontCamStream.getTracks().forEach(t => t.enabled = true);
+    }
+    pontVideoLigado = true;
+    document.getElementById('pontVideoArea').classList.remove('hide');
+    document.getElementById('pontAvatar').classList.add('hide');
+    document.getElementById('pontBtnCam').classList.add('ativo');
+  } catch (e) { toast('Não foi possível acessar a câmera.'); }
+}
+
+function pontToggleChat() {
+  document.getElementById('pontChatArea').classList.toggle('hide');
+}
+function pontExibirMsg(de, txt) {
+  const box = document.getElementById('pontChatMsgs');
+  const div = document.createElement('div');
+  div.className = 'msg ' + (de === 'eu' ? 'eu' : 'ele');
+  div.style.maxWidth = '85%';
+  div.textContent = txt;
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+function pontEnviarChat() {
+  const inp = document.getElementById('pontChatTxt');
+  const txt = inp.value.trim();
+  if (!txt) return;
+  if (!pontDataChannel) {
+    toast('O canal de chat ainda não foi criado com o app.');
+    return;
+  }
+  if (pontDataChannel.readyState !== 'open') {
+    toast('Chat ainda conectando (' + pontDataChannel.readyState + ')… espere alguns segundos.');
+    return;
+  }
+  pontDataChannel.send(txt);
+  pontExibirMsg('eu', txt);
+  inp.value = '';
+}
+
 function pontEncerrar() {
   if (pontPC) { try { pontPC.close(); } catch (e) {} pontPC = null; }
   if (pontMicStream) { pontMicStream.getTracks().forEach(t => t.stop()); pontMicStream = null; }
+  if (pontCamStream) { pontCamStream.getTracks().forEach(t => t.stop()); pontCamStream = null; }
+  pontDataChannel = null; pontVideoLigado = false;
+  document.getElementById('pontVideoArea').classList.add('hide');
+  document.getElementById('pontAvatar').classList.remove('hide');
+  document.getElementById('pontChatArea').classList.add('hide');
+  document.getElementById('pontChatMsgs').innerHTML = '';
+  document.getElementById('pontBtnCam').classList.remove('ativo');
   if (usuario && pontOutro) {
     db.ref('sinalizacao/' + usuario.ramal + '/' + pontOutro).remove();
     db.ref('sinalizacao/' + pontOutro + '/' + usuario.ramal).off();
@@ -647,7 +824,7 @@ function notificar(titulo,corpo){
 let actx=null, ringInt=null;
 function tocarRing(){
   if(!actx) actx=new (window.AudioContext||window.webkitAudioContext)();
-  const beep=()=>{const o=actx.createOscillator(),g=actx.createGain();o.type="sine";o.frequency.value=850;g.gain.value=.25;o.connect(g);g.connect(amasterOut);o.start();o.frequency.setValueAtTime(650,actx.currentTime+.35);o.stop(actx.currentTime+.7);};
+  const beep=()=>{const o=actx.createOscillator(),g=actx.createGain();o.type="sine";o.frequency.value=850;g.gain.value=.25;o.connect(g);g.connect(actx.destination);o.start();o.frequency.setValueAtTime(650,actx.currentTime+.35);o.stop(actx.currentTime+.7);};
   beep();ringInt=setInterval(beep,2000);
   if(navigator.vibrate)navigator.vibrate([400,200,400]);
 }
@@ -1595,7 +1772,7 @@ function renderTelefone(){
       <span class="num">${esc(n)}</span>
       <span class="nome">${esc(r.nome)}${eu?' (você)':''}</span>
       ${!eu&&st==='online'?`<button class="mini bg" onclick="ligarPara('${esc(n)}')">${ic('phone')}Ligar</button>
-      <button class="mini bgr" title="Ligar via app (Flutter)" onclick="pontLigar('${esc(n)}')">${ic('app')}</button>`:`<span class="tag ${st==='ocupado'?'oc':st==='dnd'?'dd':''}">${nomeSt(st)}</span>`}
+      <button class="mini bgr" title="Ligar via app (Flutter)" onclick="pontLigar('${esc(n)}')">${ic('app')}</button><button class="mini bgr" title="Vídeo via app (Flutter)" onclick="pontLigar('${esc(n)}', true)">${ic('video')}</button>`:`<span class="tag ${st==='ocupado'?'oc':st==='dnd'?'dd':''}">${nomeSt(st)}</span>`}
     </div>`;
   };
   let html='';
